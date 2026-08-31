@@ -1,0 +1,145 @@
+# *Learn Lock*
+
+i want create a android flutter app called "learnlock" which is a app that restrict the screen time by asking question from user selected topics and let the user in for specific time period.
+
+so the app is simple get the topics from user and generate questions, choices, explanation, correct answers from ai. use a backend for ai features and temporary store ai results and sends to app ask like 25 to 50 questions without any notification or user contact once questions is near empty send a request to backend for questions with topics and difficulty once backend finishes jobs generating questions with ai.
+
+the questions should be stored locally so the mcq lock screen works even without internet. don't request ai every time the user opens a locked app. when around 10-15 questions are remaining automatically request another batch from backend and add the new questions to local database.
+
+backend should also validate the generated questions before sending them to app. invalid questions like missing choices, missing correct answer, duplicate choices or missing explanation should not be sent to user.
+
+# *tech stack*
+
+- flutter android app
+- local db - SQLite store questions and analytics
+- backend with fastapi will be deployed on firebase
+- openai-compatible format for ai calls
+- use native android kotlin when required for detecting foreground apps, monitoring selected apps and triggering the lock screen
+- flutter and native android can communicate using platform channels
+- no authentication for MVP
+- no cloud database for user analytics, keep analytics locally in SQLite
+- ai api keys should only exist in backend and should never be included inside flutter app
+
+# *screens*
+
+## onboarding(take inspirations from given images)
+
+- add a loading screen with logo and good animation
+- a **separate permissions page** in onboarding
+- say about the app and features on first page of onboarding with next button
+- on select topic page a search bar at top with multiple selection with different category(only select 5 topic max atleast 2)
+- ask about difficuly for the each topic with a slider
+- difficulty should be selected separately for every topic such as beginner, intermediate and advanced
+- show the list of apps with a search bar at top where user select which apps to lock
+- after that show a timer page where user sets time to use that app after correct answer
+- after onboarding generate the first 25-50 questions based on selected topics and difficulty and save them locally before entering homepage
+
+## app permissions page
+
+this should be a dedicated onboarding page only for permissions needed for app locking and monitoring.
+
+explain clearly why every permission is needed before taking the user to android settings.
+
+permissions required:
+
+- **Usage Access permission (UsageStatsManager)** - used to detect which app is currently in the foreground and check if that app is selected for restriction
+- **Display over other apps permission (SYSTEM_ALERT_WINDOW)** - used to draw the LearnLock lock screen or overlay above the restricted app
+- **Foreground service** - may be required to keep app monitoring active because android aggressively stops background work
+- **Battery optimization exemption** - request the user to allow LearnLock to run without aggressive battery optimization so the monitoring service does not get killed and silently stop restricting apps
+
+the permissions page should show each permission separately with:
+
+- permission name
+- short explanation
+- current status such as enabled or disabled
+- enable button which opens the required android settings page
+
+example:
+
+- Usage Access - Detect restricted apps - Disabled - Enable
+- Display Over Apps - Show LearnLock lock screen - Disabled - Enable
+- Background Monitoring - Keep LearnLock running - Enabled
+- Battery Optimization - Prevent monitoring from being stopped - Disabled - Enable
+
+do not request all permissions without explanation. the user should understand why each permission is required.
+
+after required permissions are enabled show a continue button to complete onboarding.
+
+## homepage
+
+- a simple analytics which shows how many correct answers, some statics about app usage and topics tradeoffs
+- show useful stats like total questions answered, correct answers, wrong answers, accuracy, restricted app usage and emergency unlock count
+- topic performance can show which selected topics the user is strong or weak in
+- a bottom centre nav bar with four corner curved with home, app selection screen, settings
+
+## app selection and timer
+
+- a search bar at top with a 2 container one shows already selected apps and another one shows app doesnot already selected if no app is selected show only one container(curved) with unselected apps
+- and a last timer buttom like a set timer in both this and setting screens when click the button show the timer screen
+- app timer defines how long the selected app can be used after answering the mcq correctly
+- once this usage time finishes the app should be restricted again and mcq should be required for next access
+
+## setting screen
+
+- show theme opetions like system default, dark, light
+- app timer
+- app selection
+- add a permissions section so user can check if required permissions are still enabled
+- show warning if Usage Access, Display Over Apps or required background monitoring permission is disabled
+- allow topic and difficulty management later if required
+- all settings should be stored locally
+
+## mcq lock screen
+
+- shows button to pass mcq to use app for 5min (emergency purpose)
+- emergency access should be recorded locally in analytics so user can see how frequently they bypass the learning lock
+- show a difficulty level and topic with questions and selectable answer
+- questions should be loaded from SQLite instead of requesting ai while the lock screen is open
+- when the answer is correct, then show a animation with right(tick) and shows explanation why it is correct let the user to app with defined time period and then block
+- if it is wrong then also show a animation with cross(x) and show correct explanation and also show that skip or a retry with another question if it also fails same process without another question button and simply show skip or quit
+- after second failed question don't keep giving unlimited questions. user can use emergency access for 5 minutes or quit
+- the question should be marked as used and the result should be stored locally for analytics and topic performance
+
+# *question generation*
+
+- initially generate around 25-50 questions based on selected topics and difficulty
+- store generated questions inside SQLite
+- when available questions fall near 10-15 automatically request another batch from backend
+- this refill should happen silently without showing notifications or requiring user interaction
+- if android delays background request, check question count again whenever LearnLock itself is opened
+- backend should use openai-compatible structured response format so different ai providers can be changed later without changing the flutter app
+- every generated question should contain topic, difficulty, question, choices, correct answer and explanation
+- backend should reject malformed or duplicate questions before returning them
+- keep a few fallback questions locally so app locking still works if internet is unavailable when questions are running low
+
+# *app restriction*
+
+- flutter handles the UI, questions, settings, SQLite and analytics
+- use native android functionality where required for foreground app detection and app restriction
+- use UsageStatsManager to detect which app is currently in foreground
+- use Display Over Other Apps permission if LearnLock uses an overlay for the lock screen
+- use a foreground service if continuous monitoring is required to keep app detection reliable
+- request battery optimization exemption when needed so android does not stop the monitoring service
+- when a selected restricted app is opened after its available time has finished, LearnLock should detect it and show the mcq lock screen
+- after correct answer the selected app can be used for the configured time
+- after the configured time is consumed the app should be restricted again
+- if required permissions are disabled, LearnLock should show a clear warning instead of silently failing
+- permission usage should always be clearly explained to the user
+
+# ui design inspirations
+
+## multiple selection
+
+Based on [Improving the usability of multi-selecting from a long list](https://medium.com/tripaneer-techblog/improving-the-usability-of-multi-selecting-from-a-long-list-63e1a67aab35), the most effective way to execute multi-selection for long lists in an app is to visually expose categorized options on a dedicated screen rather than hiding them behind searchable dropdowns.
+
+**Core Implementation Steps**
+
+- **Group into Logical Categories:** Divide large lists into small, thematic groups with prominent, bold category headers. This lets users scan high-level titles before diving into details.
+- **Expose Options Visually:** Keep items visible directly on screen instead of hiding them inside dropdown menus or messy tag clouds. Organize options in multi-column layouts (such as `column-count: 2`) with a top-to-bottom reading direction.
+- **Isolate to a Dedicated Step:** Move complex multi-selection to its own separate page or step in the app flow rather than cramming it into a dense form alongside other input fields.
+- **Keep Search as a Secondary Tool:** Retain a top search bar for quick access by power users, but rely on structured visual categories for users unfamiliar with exact terminology.
+
+**Usability Impact**
+
+- **Lower Cognitive Load:** Scanning structured headers is easier on mobile screens than guessing keywords (which fail ~50% of the time in hidden lists).
+- **Faster Completion:** Grouping and exposing options resulted in a **33% faster completion time** and increased the number of relevant tags selected.

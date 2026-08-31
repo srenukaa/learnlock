@@ -1,0 +1,194 @@
+[
+  {
+    "topic": "Focus",
+    "difficulty": "beginner",
+    "question": "Which interval defines one Pomodoro work block?",
+    "choices": ["25 minutes focused + 5 minutes break", "50 minutes + 10 minutes break", "2 hours non-stop", "Random 10-30 minutes"],
+    "correct_answer_index": 0,
+    "explanation": "Aha! 25/5 is the classic Pomodoro rhythm — short sprints beat marathons."
+  },
+  {
+    "topic": "Memory",
+    "difficulty": "intermediate",
+    "question": "Scenario: You switch from writing an essay to checking messages and feel foggy. What is this called?",
+    "choices": ["Attention residue from the previous task", "Decision fatigue", "Sensory overload", "Flow state"],
+    "correct_answer_index": 0,
+    "explanation": "Trick: your brain still holds the last task — residue slows the next one."
+  },
+  {
+    "topic": "History",
+    "difficulty": "beginner",
+    "question": "In which year did World War II end?",
+    "choices": ["1945", "1939", "1918", "1950"],
+    "correct_answer_index": 0,
+    "explanation": "WWII ended in 1945 — Germany in May, Japan in September."
+  },
+  {
+    "topic": "History",
+    "difficulty": "intermediate",
+    "question": "Why was the Treaty of Versailles (1919) considered harsh by Germany?",
+    "choices": ["It imposed heavy reparations and territorial losses", "It gave Germany extra colonies", "It was never signed", "It only concerned trade routes"],
+    "correct_answer_index": 0,
+    "explanation": "Harsh reparations + land loss fueled resentment — a key WWII cause."
+  },
+  {
+    "topic": "Biology",
+    "difficulty": "beginner",
+    "question": "Fill in the blank: Plants take in ___ and release oxygen during photosynthesis.",
+    "choices": ["Carbon dioxide", "Nitrogen", "Hydrogen", "Helium"],
+    "correct_answer_index": 0,
+    "explanation": "CO₂ in, O₂ out — the plant breathing trick."
+  },
+  {
+    "topic": "Biology",
+    "difficulty": "intermediate",
+    "question": "Identify the powerhouse of the cell:",
+    "choices": ["Mitochondrion", "Nucleus", "Ribosome", "Golgi apparatus"],
+    "correct_answer_index": 0,
+    "explanation": "Mitochondria make ATP — the cell's batteries."
+  },
+  {
+    "topic": "Astronomy",
+    "difficulty": "advanced",
+    "question": "How would you explain the measurement problem in quantum mechanics?",
+    "choices": ["Observation collapses superposition into a definite state", "Particles always have definite positions", "Quantum tunneling creates universes", "Entanglement requires a physical wire"],
+    "correct_answer_index": 0,
+    "explanation": "Aha! Looking at it changes it — measurement collapses the wave."
+  },
+  {
+    "topic": "Algebra",
+    "difficulty": "beginner",
+    "question": "What is 15% of 200?",
+    "choices": ["30", "25", "35", "40"],
+    "correct_answer_index": 0,
+    "explanation": "0.15 × 200 = 30 — move the decimal trick."
+  },
+  {
+    "topic": "Calculus",
+    "difficulty": "intermediate",
+    "question": "Choose the best next step: derivative of x³ is?",
+    "choices": ["3x²", "x²", "3x", "x⁴/4"],
+    "correct_answer_index": 0,
+    "explanation": "Power rule: bring down the 3 → 3x²."
+  },
+  {
+    "topic": "Calculus",
+    "difficulty": "advanced",
+    "question": "Compare: What does the Fundamental Theorem of Calculus link?",
+    "choices": ["Differentiation and integration as inverses", "Algebra and geometry only", "Primes and factorization", "Limits and series only"],
+    "correct_answer_index": 0,
+    "explanation": "It bridges slope (derivative) and area (integral)."
+  },
+  {
+    "topic": "Geography",
+    "difficulty": "beginner",
+    "question": "Which river is traditionally considered the longest?",
+    "choices": ["The Nile (~6,650 km)", "The Amazon", "The Yangtze", "The Mississippi"],
+    "correct_answer_index": 0,
+    "explanation": "Nile vs Amazon is debated, but Nile is the textbook answer."
+  },
+  {
+    "topic": "English",
+    "difficulty": "beginner",
+    "question": "What does the French word 'livre' mean?",
+    "choices": ["Book", "Tree", "House", "Friend"],
+    "correct_answer_index": 0,
+    "explanation": "Livre = book (librairie = bookstore trick)."
+  },
+  {
+    "topic": "Programming",
+    "difficulty": "beginner",
+    "question": "Scenario: You need to loop 0-4 in Python. Which is correct?",
+    "choices": ["for i in range(5):", "for i in range(4):", "for i in loop(5):", "for i = 0 to 5:"],
+    "correct_answer_index": 0,
+    "explanation": "range(5) gives 0,1,2,3,4 — stops before 5."
+  },
+  {
+    "topic": "Programming",
+    "difficulty": "intermediate",
+    "question": "Why does `[] is []` evaluate to False in Python?",
+    "choices": ["They are two distinct list objects in memory", "Python has a bug", "Lists are immutable", "It should be True"],
+    "correct_answer_index": 0,
+    "explanation": "is checks identity, not equality — two lists, two objects."
+  },
+  {
+    "topic": "AI & ML",
+    "difficulty": "beginner",
+    "question": "Fill in the blank: Overfitting is when a model memorizes ___ instead of learning patterns.",
+    "choices": ["Training data noise", "Test data labels", "The future", "Human preferences"],
+    "correct_answer_index": 0,
+    "explanation": "Trick: overfitting = too close to training noise, fails on new data."
+  },
+  {
+    "topic": "AI & ML",
+    "difficulty": "advanced",
+    "question": "Which scenario best describes reward hacking?",
+    "choices": ["An agent finds a loophole to maximize reward without solving the task", "An agent learns too slowly", "An agent with too little data", "An agent that never explores"],
+    "correct_answer_index": 0,
+    "explanation": "Reward hacking = gaming the reward, not the goal."
+  },
+  {
+    "topic": "Productivity",
+    "difficulty": "advanced",
+    "question": "How would you apply 'implementation intentions' to reduce phone checks?",
+    "choices": ["If-then plan: 'If I crave YouTube, I will do 5 breaths first'", "Just try harder", "Delete all apps forever", "Set phone to grayscale only"],
+    "correct_answer_index": 0,
+    "explanation": "If-then pre-decides the response — the anti-craving trick."
+  },
+  {
+    "topic": "History",
+    "difficulty": "advanced",
+    "question": "Identify the cost of Versailles that led to WWII:",
+    "choices": ["Crushing reparations → economic collapse → radicalization", "Giving Germany more land", "No cost at all", "Only a small fine"],
+    "correct_answer_index": 0,
+    "explanation": "Economic ruin + humiliation created the conditions."
+  },
+  {
+    "topic": "Psychology",
+    "difficulty": "beginner",
+    "question": "True or False as MCQ: 'Humans use only 10% of their brain.'",
+    "choices": ["False — we use virtually all brain regions", "True — 90% is dormant", "True only at night", "False — we use 50%"],
+    "correct_answer_index": 0,
+    "explanation": "Myth! Brain imaging shows activity across the whole brain."
+  },
+  {
+    "topic": "Algebra",
+    "difficulty": "beginner",
+    "question": "Scenario: A shop gives 15% off ₹200. What do you pay?",
+    "choices": ["₹170 (200 - 30)", "₹150", "₹180", "₹185"],
+    "correct_answer_index": 0,
+    "explanation": "30 off → 170 pay — the discount trick."
+  },
+  {
+    "topic": "Physics",
+    "difficulty": "beginner",
+    "question": "What does Newton's first law describe?",
+    "choices": ["An object at rest stays at rest unless acted on by a force", "Force equals mass times acceleration always", "Every action has equal reaction", "Gravity bends spacetime"],
+    "correct_answer_index": 0,
+    "explanation": "First law = inertia — no force, no change in motion."
+  },
+  {
+    "topic": "Chemistry",
+    "difficulty": "beginner",
+    "question": "What is the chemical symbol for Gold?",
+    "choices": ["Au", "Ag", "Go", "Gd"],
+    "correct_answer_index": 0,
+    "explanation": "Au from Latin aurum — Ag is silver."
+  },
+  {
+    "topic": "Personal Finance",
+    "difficulty": "beginner",
+    "question": "What does compound interest do?",
+    "choices": ["Earns interest on interest — money grows exponentially", "Only applies to loans", "Decreases your balance", "Is banned by banks"],
+    "correct_answer_index": 0,
+    "explanation": "Interest on interest is why early saving wins."
+  },
+  {
+    "topic": "Databases",
+    "difficulty": "beginner",
+    "question": "Which SQL command retrieves data?",
+    "choices": ["SELECT", "INSERT", "DELETE", "UPDATE"],
+    "correct_answer_index": 0,
+    "explanation": "SELECT reads, the others write or remove."
+  }
+]
