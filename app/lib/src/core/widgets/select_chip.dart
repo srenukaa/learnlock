@@ -25,7 +25,14 @@ class SelectChip extends StatefulWidget {
 }
 
 class _SelectChipState extends State<SelectChip> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
+  late final AnimationController _c;
+
+  @override
+  void initState() {
+    super.initState();
+    _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
+  }
+
   @override
   void didUpdateWidget(covariant SelectChip old) {
     super.didUpdateWidget(old);

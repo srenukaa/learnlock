@@ -82,7 +82,7 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
         4 => _lockedPackages.isNotEmpty,
         5 => true,
         6 => true,
-        7 => true, // Permissions are optional — user can grant from Settings later
+        7 => _permissionsReady, // gated: Usage Access + Overlay + notification (monitor) must be granted
         _ => !_generating && !_finishing,
       };
 
@@ -199,41 +199,29 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
         print('🧪 _finish auto-filled empty name');
       }
 
-      // 1. Mark as onboarded FIRST — SettingsStore now updates its in-memory
-      // cache + routerRefresh synchronously, so GoRouter redirect will instantly
-      // see onboarded==true even before the disk write completes.
-      print('⏳ _finish step1: setOnboarded start');
-      await settings.setOnboarded();
-      print('✅ _finish step1 done: setOnboarded completed');
-
-      debugPrint('✅ Onboarding complete - marked as onboarded');
-      // Verify via synchronous fast-path (no async race)
-      debugPrint('✅ Verified onboarded sync: ${settings.onboardedSync}');
-      print('✅ Verified onboarded sync: ${settings.onboardedSync} hasCached=${settings.hasCachedOnboarded}');
-
-      // 2. Save topics
-      print('⏳ _finish step2: saveTopics $_selectedTopics');
+      // 1. Save topics
+      print('⏳ _finish step1: saveTopics $_selectedTopics');
       try {
         await questionsRepo.saveTopics(_selectedTopics.entries.map((e) => TopicSelection(name: e.key, difficulty: e.value)).toList());
-        print('✅ _finish step2 done: saveTopics');
+        print('✅ _finish step1 done: saveTopics');
       } catch (e, st) {
         print('❌ saveTopics error: $e\n$st');
         debugPrint('saveTopics error: $e');
       }
 
-      // 3. Save selected apps
+      // 2. Save selected apps
       final selected = _installedApps.entries.where((e) => _lockedPackages.contains(e.key)).map((e) => InstalledApp(packageName: e.key, label: e.value)).toList();
-      print('⏳ _finish step3: saveSelectedApps $selected');
+      print('⏳ _finish step2: saveSelectedApps $selected');
       try {
         await appsRepo.saveSelectedApps(selected);
-        print('✅ _finish step3 done: saveSelectedApps');
+        print('✅ _finish step2 done: saveSelectedApps');
       } catch (e, st) {
         print('❌ saveSelectedApps error: $e\n$st');
         debugPrint('saveSelectedApps error: $e');
       }
 
-      // 4. Save settings
-      print('⏳ _finish step4: save settings unlock=${_unlockMinutes*60} name=$_userName');
+      // 3. Save settings
+      print('⏳ _finish step3: save settings unlock=${_unlockMinutes*60} name=$_userName');
       try {
         await settings.setUnlockSeconds(_unlockMinutes * 60);
         print('✅ setUnlockSeconds done');
@@ -249,26 +237,8 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
         debugPrint('setUserName error: $e');
       }
 
-      // 5. Native bridge calls (with timeout so they never freeze navigation)
-      // Fire with timeout; failures are soft (user can retry from Settings).
-      print('⏳ _finish step5: native calls locked=$_lockedPackages');
-      try {
-        await native.setLockedPackages(_lockedPackages).timeout(const Duration(seconds: 2));
-        print('✅ setLockedPackages done');
-      } catch (e) {
-        print('❌ setLockedPackages error: $e');
-        debugPrint('setLockedPackages error: $e');
-      }
-      try {
-        await native.startMonitoring(_lockedPackages).timeout(const Duration(seconds: 2));
-        print('✅ startMonitoring done');
-      } catch (e) {
-        print('❌ startMonitoring error: $e');
-        debugPrint('startMonitoring error: $e');
-      }
-
-      // 6. Ensure fallback questions are seeded so offline quiz works
-      print('⏳ _finish step6: seedFallback');
+      // 4. Ensure fallback questions are seeded so offline quiz works
+      print('⏳ _finish step4: seedFallback');
       try {
         await questionsService.seedFallback();
         print('✅ seedFallback done');
@@ -276,6 +246,31 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow> {
         print('❌ seedFallback error: $e');
         debugPrint('seedFallback error: $e');
       }
+
+      // 5. Native bridge calls — longer 5s timeout to cover 1px overlay bridge + FGS start (was 2s, raced with 2s bridge delay)
+      print('⏳ _finish step5: native calls locked=$_lockedPackages');
+      try {
+        await native.setLockedPackages(_lockedPackages).timeout(const Duration(seconds: 5));
+        print('✅ setLockedPackages done');
+      } catch (e) {
+        print('❌ setLockedPackages error: $e');
+        debugPrint('setLockedPackages error: $e');
+      }
+      try {
+        await native.startMonitoring(_lockedPackages).timeout(const Duration(seconds: 5));
+        print('✅ startMonitoring done');
+      } catch (e) {
+        print('❌ startMonitoring error: $e');
+        debugPrint('startMonitoring error: $e');
+      }
+
+      // 6. Mark as onboarded LAST — only after all durable writes succeed, so a crash mid-onboarding doesn't leave onboarded=true with empty topics/apps.
+      print('⏳ _finish step6: setOnboarded start');
+      await settings.setOnboarded();
+      print('✅ _finish step6 done: setOnboarded completed');
+      debugPrint('✅ Onboarding complete - marked as onboarded');
+      debugPrint('✅ Verified onboarded sync: ${settings.onboardedSync}');
+      print('✅ Verified onboarded sync: ${settings.onboardedSync} hasCached=${settings.hasCachedOnboarded}');
     } catch (e, st) {
       print('❌ _finish outer error: $e\n$st');
       debugPrint('_finish error: $e');
@@ -450,7 +445,16 @@ class _IntroPage extends StatefulWidget {
 
 class _IntroPageState extends State<_IntroPage> with SingleTickerProviderStateMixin {
   late final AnimationController _breath = AnimationController(vsync: this, duration: const Duration(milliseconds: 2200))..forward();
-  
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Precache hero png (first screen, 1024x1536 portrait) + jpg + allSet
+    precacheImage(const AssetImage('assets/images/learnlock_hero.png'), context);
+    precacheImage(const AssetImage('assets/images/learnlock_hero.jpg'), context);
+    precacheImage(const AssetImage('assets/images/learnlock_allset.png'), context);
+  }
+
   @override
   void dispose() {
     _breath.dispose();
@@ -460,30 +464,36 @@ class _IntroPageState extends State<_IntroPage> with SingleTickerProviderStateMi
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          minHeight: MediaQuery.of(context).size.height * 0.65,
-        ),
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            AnimatedBuilder(
-              animation: _breath,
-              builder: (context, child) => Transform.translate(
-                offset: Offset(0, -8 * _breath.value),
-                child: child,
+            Expanded(
+              child: Column(
+                children: [
+                  Expanded(
+                    child: Center(
+                      child: AnimatedBuilder(
+                        animation: _breath,
+                        builder: (context, child) => Transform.translate(
+                          offset: Offset(0, -8 * _breath.value),
+                          child: child,
+                        ),
+                        child: Image.asset('assets/images/learnlock_hero.png', height: 380, fit: BoxFit.contain, cacheWidth: 720, errorBuilder: (c,e,s)=> const Icon(Icons.image_not_supported_rounded, size: 36, color: Colors.grey)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text('LearnLock', style: theme.textTheme.displaySmall?.copyWith(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 10),
+                  Text('Lock distractions. Unlock your best.', style: theme.textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w600), textAlign: TextAlign.center),
+                  const SizedBox(height: 8),
+                  Text('Answer questions to access your favorite apps and build better habits.', style: theme.textTheme.bodySmall, textAlign: TextAlign.center),
+                  const SizedBox(height: 12),
+                ],
               ),
-              child: Image.asset('assets/images/learnlock_hero.jpg', height: 160, fit: BoxFit.contain),
             ),
-            const SizedBox(height: 32),
-            Text('LearnLock', style: theme.textTheme.displaySmall?.copyWith(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 14),
-            Text('Lock distractions. Unlock your best.', style: theme.textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w600), textAlign: TextAlign.center),
-            const SizedBox(height: 10),
-            Text('Answer questions to access your favorite apps and build better habits.', style: theme.textTheme.bodySmall, textAlign: TextAlign.center),
-            const SizedBox(height: 40),
             AppButton(label: "Let's Get Started", trailingArrow: true, onPressed: widget.onStart),
           ],
         ),
@@ -549,6 +559,10 @@ class _NamePageState extends State<_NamePage> {
             hintText: 'Enter your name',
             prefixIcon: Icon(Icons.person_outline_rounded),
             border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            disabledBorder: InputBorder.none,
+            filled: false,
           ),
         ),
       ),
@@ -591,10 +605,15 @@ class _TopicsPageState extends State<_TopicsPage> {
               GlassContainer(
                 borderRadius: 999,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
+                showShadow: false,
                 child: TextField(
                   decoration: InputDecoration(
                     hintText: 'Search topics...',
                     border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    filled: false,
                     icon: const Icon(Icons.search_rounded, size: 20),
                     suffixIcon: _query.isNotEmpty ? IconButton(icon: const Icon(Icons.close_rounded, size: 16), onPressed: () => setState(() => _query = '')) : null
                   ),
@@ -781,10 +800,15 @@ class _AppsPageState extends State<_AppsPage> {
               GlassContainer(
                 borderRadius: 999,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
+                showShadow: false,
                 child: TextField(
                   decoration: InputDecoration(
                     hintText: 'Search apps...',
                     border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    filled: false,
                     icon: const Icon(Icons.search_rounded, size: 20),
                     suffixIcon: _query.isNotEmpty ? IconButton(icon: const Icon(Icons.close_rounded, size: 16), onPressed: () => setState(() => _query = '')) : null
                   ),
@@ -1081,7 +1105,7 @@ class _PermissionsPage extends ConsumerStatefulWidget {
 
 class _PermissionsPageState extends ConsumerState<_PermissionsPage> with WidgetsBindingObserver {
   bool? _usageAccess, _overlays, _battery, _monitoring;
-  bool _batteryUserConfirmed = false;
+  // _batteryUserConfirmed removed — no faking granted; show true state always
   @override
   void initState() {
     super.initState();
@@ -1123,7 +1147,12 @@ class _PermissionsPageState extends ConsumerState<_PermissionsPage> with Widgets
     } catch (_) {
       monitoring = _monitoring;
     }
-    if (battery == false && _batteryUserConfirmed) battery = true;
+    // Include notification permission in readiness where available — gated in Settings, warned in onboarding
+    bool hasNotif = true;
+    try {
+      final native2 = ref.read(nativeProvider);
+      hasNotif = await native2.hasNotificationPermission();
+    } catch (_) {}
     if (!mounted) return;
     setState(() {
       _usageAccess = usage;
@@ -1131,11 +1160,10 @@ class _PermissionsPageState extends ConsumerState<_PermissionsPage> with Widgets
       _battery = battery;
       _monitoring = monitoring;
     });
-    widget.onReadyChanged((usage ?? false) && (overlays ?? false));
+    widget.onReadyChanged((usage ?? false) && (overlays ?? false) && hasNotif);
   }
 
   void _onBatteryEnable() {
-    _batteryUserConfirmed = true;
     ref.read(nativeProvider).requestIgnoreBatteryOptimizations();
     Future<void>.delayed(const Duration(milliseconds: 800), _refresh);
   }
@@ -1183,7 +1211,39 @@ class _PermissionsPageState extends ConsumerState<_PermissionsPage> with Widgets
                 subtitle: 'Watches for locked apps',
                 icon: Icons.shield_outlined,
                 granted: _monitoring,
-                onEnable: () => native.startMonitoring(widget.lockedPackages),
+                onEnable: () async {
+                  try {
+                    final hasNotif = await native.hasNotificationPermission();
+                    if (!hasNotif) {
+                      await native.requestNotificationPermission();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Allow notifications, then tap Enable again')),
+                      );
+                      await Future<void>.delayed(const Duration(milliseconds: 800));
+                      final stillDenied = !(await native.hasNotificationPermission());
+                      if (stillDenied && context.mounted) {
+                        await native.openNotificationSettings();
+                      }
+                      await _refresh();
+                      return;
+                    }
+                  } catch (_) {}
+                  if (widget.lockedPackages.isEmpty && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Pick an app to lock first')),
+                    );
+                    return;
+                  }
+                  await native.startMonitoring(widget.lockedPackages);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Monitor started')),
+                    );
+                  }
+                  await Future<void>.delayed(const Duration(milliseconds: 600));
+                  await _refresh();
+                },
               ),
             ],
           ),
@@ -1275,7 +1335,7 @@ class _AllSetPage extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             // Always show hero - distinguished from Intro (hero vs allset)
-            Image.asset('assets/images/learnlock_allset.jpg', height: 180, fit: BoxFit.contain),
+            Image.asset('assets/images/learnlock_allset.png', height: 180, fit: BoxFit.contain, cacheWidth: 540, errorBuilder: (c,e,s)=> const Icon(Icons.image_not_supported_rounded, size: 36, color: Colors.grey)),
             const SizedBox(height: 24),
             Text(
               "You're All Set!",

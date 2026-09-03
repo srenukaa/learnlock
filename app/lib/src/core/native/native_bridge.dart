@@ -17,6 +17,7 @@ class InstalledApp {
 
 abstract class NativeActions {
   Future<List<InstalledApp>> getInstalledApps();
+  Future<String?> getAppIcon(String packageName);
   Future<bool> hasUsageAccess();
   Future<void> openUsageAccessSettings();
   Future<bool> canDrawOverlays();
@@ -32,6 +33,9 @@ abstract class NativeActions {
   Future<int> getLockedUsageTodayMinutes();
   Future<void> launchApp(String packageName);
   Future<void> goHome();
+  Future<bool> hasNotificationPermission();
+  Future<void> requestNotificationPermission();
+  Future<void> openNotificationSettings();
 }
 
 class NativeBridge implements NativeActions {
@@ -45,6 +49,12 @@ class NativeBridge implements NativeActions {
   Future<List<InstalledApp>> getInstalledApps() async {
     final raw = await _invoke('getInstalledApps') as List<Object?>? ?? [];
     return raw.map(InstalledApp.fromMap).toList();
+  }
+
+  @override
+  Future<String?> getAppIcon(String packageName) async {
+    final result = await _invoke('getAppIcon', {'packageName': packageName});
+    return result as String?;
   }
 
   @override
@@ -101,4 +111,16 @@ class NativeBridge implements NativeActions {
 
   @override
   Future<void> goHome() => _invoke('goHome');
+
+  @override
+  Future<bool> hasNotificationPermission() async =>
+      await _invoke('hasNotificationPermission') as bool? ?? true;
+
+  @override
+  Future<void> requestNotificationPermission() =>
+      _invoke('requestNotificationPermission');
+
+  @override
+  Future<void> openNotificationSettings() =>
+      _invoke('openNotificationSettings');
 }

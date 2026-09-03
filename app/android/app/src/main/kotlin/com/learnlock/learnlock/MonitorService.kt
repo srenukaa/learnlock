@@ -25,7 +25,7 @@ class MonitorService : Service() {
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            Log.i(TAG, "pollRunnable tick")
+            Log.d(TAG, "pollRunnable tick")
             checkForeground()
             handler.postDelayed(this, POLL_INTERVAL_MS)
         }
@@ -52,38 +52,40 @@ class MonitorService : Service() {
                 // Android 15 STICKY restart comes directly to onStartCommand without
                 // going through startWithOverlayBridge — ensure a visible overlay
                 // exists before the FGS check.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
-                    bridgeView == null && Settings.canDrawOverlays(this)) {
-                    try {
-                        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-                        val v = android.view.View(this)
-                        val p = WindowManager.LayoutParams(
-                            1, 1,
-                            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                            android.graphics.PixelFormat.TRANSLUCENT,
-                        )
-                        wm.addView(v, p)
-                        bridgeView = v
-                        Handler(Looper.getMainLooper()).postDelayed({ removeBridge() }, 2500L)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "onStart overlay bridge failed", e)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    synchronized(bridgeLock) {
+                        if (bridgeView == null && Settings.canDrawOverlays(this)) {
+                            try {
+                                val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                                val v = android.view.View(this)
+                                val p = WindowManager.LayoutParams(
+                                    2, 2,
+                                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                                    android.graphics.PixelFormat.TRANSLUCENT,
+                                )
+                                wm.addView(v, p)
+                                bridgeView = v
+                                Handler(Looper.getMainLooper()).postDelayed({ removeBridge() }, 4000L)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "onStart overlay bridge failed", e)
+                            }
+                        }
                     }
                 }
                 try {
                     startInForeground()
                     Log.i(TAG, "startInForeground success, posting poll")
-                    removeBridge()
+                    // Don't remove bridge immediately — let the 4s delayed removal handle it
                 } catch (e: Exception) {
-                    // Android 14+/15: FGS start from background denied (no visible overlay)
-                    // Don't crash — keep service alive only when app is foreground.
-                    // It will be restarted when LearnLock comes to foreground.
                     val isFgsDenied = e is android.app.ForegroundServiceStartNotAllowedException ||
-                        e.cause is android.app.ForegroundServiceStartNotAllowedException
+                        e.cause is android.app.ForegroundServiceStartNotAllowedException ||
+                        e is SecurityException ||
+                        e.message?.contains("POST_NOTIFICATIONS") == true
                     if (isFgsDenied) {
-                        Log.w(TAG, "FGS start denied from bg (Android 15 visible-overlay rule) — stopping", e)
+                        Log.w(TAG, "FGS start denied from bg (Android 15 visible-overlay / POST_NOTIFICATIONS) — stopping", e)
                         stopSelf()
                         return START_NOT_STICKY
                     }
@@ -102,8 +104,9 @@ class MonitorService : Service() {
         val locked = NativeBridge.lockedPackages(this)
         val unlocked = fgRaw?.let { NativeBridge.isUnlocked(this, it) } ?: false
         val unlockUntil = fgRaw?.let { NativeBridge.unlockUntil(this, it) } ?: 0L
-        val remaining = if (unlockUntil > 0) (unlockUntil - System.currentTimeMillis()) / 1000 else 0L
-        Log.i(TAG, "poll raw=$fgRaw locked=$locked isUnlocked=$unlocked remaining=${remaining}s visible=${LockActivity.visible}")
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val remaining = if (unlockUntil > 0 && unlocked) (unlockUntil - nowElapsed) / 1000 else 0L
+        Log.d(TAG, "poll raw=$fgRaw locked=$locked isUnlocked=$unlocked remaining=${remaining}s visible=${LockActivity.visible}")
         val foreground = fgRaw ?: return
         if (foreground != lastLoggedForeground) {
             Log.i(TAG, "foreground changed -> $foreground")
@@ -117,7 +120,7 @@ class MonitorService : Service() {
             Log.d(TAG, "isUnlocked true for $foreground remaining=${remaining}s, skip")
             return
         } else if (unlockUntil != 0L) {
-            Log.i(TAG, "expired for $foreground (was unlocked until $unlockUntil, now ${System.currentTimeMillis()}) -> will lock")
+            Log.i(TAG, "expired for $foreground (was unlocked until $unlockUntil elapsed, now $nowElapsed) -> will lock")
         }
         if (LockActivity.visible) {
             Log.d(TAG, "LockActivity visible, skip")
@@ -130,37 +133,144 @@ class MonitorService : Service() {
             Log.d(TAG, "guard skip for $foreground (${now - last}ms ago)")
             return
         }
+        // Prune stale guard entries >1h
+        if (lastLockLaunch.size > 20) {
+            val cutoff = now - 3600000L
+            lastLockLaunch.entries.removeIf { it.value < cutoff }
+        }
         lastLockLaunch[foreground] = now
 
         Log.i(TAG, "LOCK HIT: $foreground is locked & expired -> launching lock activity")
-        val intent = LockActivity.createIntent(this, foreground)
-        try {
-            startActivity(intent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to launch lock activity", e)
-            // Clear guard so next poll retries immediately
-            lastLockLaunch.remove(foreground)
+        val launched = launchLockActivity(foreground)
+        if (!launched) {
+            // BAL blocked — allow faster retry (1s) instead of full guard
+            lastLockLaunch[foreground] = now - DUPLICATE_LAUNCH_GUARD_MS + 1000L
         }
+    }
+
+    /**
+     * Launch LockActivity with Android 10+ BAL workaround.
+     * Requires SYSTEM_ALERT_WINDOW — uses a temporary 2x2 overlay as
+     * a visible window so the system allows background activity launch.
+     * Falls back to direct startActivity if overlay not available.
+     * Returns true if launch was attempted without BAL exception.
+     */
+    private fun launchLockActivity(foreground: String): Boolean {
+        val intent = LockActivity.createIntent(this, foreground)
+        var bridgeAddedHere = false
+        // On Android Q+ BAL is enforced. Ensure a visible overlay exists.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Settings.canDrawOverlays(this)) {
+            synchronized(bridgeLock) {
+                if (bridgeView == null) {
+                    try {
+                        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                        val v = android.view.View(this)
+                        val p = WindowManager.LayoutParams(
+                            2, 2,
+                            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                            android.graphics.PixelFormat.TRANSLUCENT,
+                        )
+                        wm.addView(v, p)
+                        bridgeView = v
+                        bridgeAddedHere = true
+                        Log.d(TAG, "BAL bridge overlay added for $foreground")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "BAL bridge add failed", e)
+                    }
+                } else {
+                    Log.d(TAG, "BAL bridge already exists for $foreground")
+                }
+            }
+        }
+        // Post to main looper — BAL checks are looser on main thread and
+        // we need to avoid calling from HandlerThread.
+        var launched = false
+        var balBlocked = false
+        var ex: Exception? = null
+        // Try synchronous first from this thread (applicationContext can start)
+        try {
+            // If we have a bridge, give WM a frame to register it as visible (16ms)
+            if (bridgeAddedHere) Thread.sleep(50)
+            startActivity(intent)
+            launched = true
+            Log.i(TAG, "LockActivity startActivity succeeded for $foreground")
+        } catch (e: Exception) {
+            ex = e
+            val msg = e.message ?: ""
+            balBlocked = e is SecurityException || msg.contains("Background activity") || msg.contains("BAL") || msg.contains("not allowed to start service")
+            if (balBlocked) {
+                Log.w(TAG, "BAL blocked for $foreground (sync) — trying main-looper post", e)
+                // Retry via main looper — sometimes allowed where bg thread is not
+                try {
+                    Handler(Looper.getMainLooper()).post {
+                        try {
+                            startActivity(intent)
+                            Log.i(TAG, "LockActivity startActivity via main looper succeeded for $foreground")
+                        } catch (e2: Exception) {
+                            Log.w(TAG, "BAL blocked even via main looper for $foreground", e2)
+                        }
+                    }
+                    // Consider it handled — poll will retry if still not visible
+                    launched = false
+                    balBlocked = true
+                } catch (e2: Exception) {
+                    Log.w(TAG, "Failed to post to main looper", e2)
+                    launched = false
+                    balBlocked = true
+                }
+            } else {
+                Log.w(TAG, "Failed to launch lock activity for $foreground", e)
+            }
+        } finally {
+            if (bridgeAddedHere) {
+                Handler(Looper.getMainLooper()).postDelayed({ removeBridge() }, 3000L)
+            }
+        }
+        if (balBlocked && ex != null) {
+            Log.w(TAG, "BAL blocked for $foreground — will retry after 1s", ex)
+            return false
+        }
+        return launched
     }
 
     private fun startInForeground() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    "App blocking",
-                    NotificationManager.IMPORTANCE_LOW,
-                ),
+            // Use LOW to avoid heads-up / sound on every poll / app open.
+            // Existing installs with DEFAULT channel need migration — delete and recreate.
+            val existing = manager.getNotificationChannel(CHANNEL_ID)
+            if (existing != null && existing.importance != NotificationManager.IMPORTANCE_LOW) {
+                try { manager.deleteNotificationChannel(CHANNEL_ID) } catch (_: Exception) {}
+            }
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "App blocking",
+                NotificationManager.IMPORTANCE_LOW,
             )
+            ch.setShowBadge(false)
+            ch.enableVibration(false)
+            ch.setSound(null, null)
+            manager.createNotificationChannel(ch)
+        }
+        val pmIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val pending = pmIntent?.let {
+            android.app.PendingIntent.getActivity(this, 0, it, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
         }
         val notification: Notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
+            val b = Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("LearnLock is active")
                 .setContentText("Protecting your focus by blocking selected apps")
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setOngoing(true)
-                .build()
+                .setOnlyAlertOnce(true)
+            if (pending != null) b.setContentIntent(pending)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
+            b.build()
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
@@ -185,37 +295,52 @@ class MonitorService : Service() {
         isRunning = false
         try { handlerThread.quitSafely() } catch (_: Exception) {}
         super.onDestroy()
-        // If we still have locked apps, the service was killed (OEM/task clear).
-        // Try to resurrect via START_STICKY — schedule a restart attempt.
         try {
             val locked = NativeBridge.lockedPackages(this)
             if (locked.isNotEmpty()) {
-                Log.i(TAG, "onDestroy with locked=$locked — scheduling restart")
-                val restart = Intent(this, MonitorService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(restart)
-                } else {
-                    startService(restart)
-                }
+                Log.i(TAG, "onDestroy with locked=$locked — scheduling restart via AlarmManager")
+                scheduleRestart(this)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "onDestroy schedule failed", e)
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        Log.i(TAG, "onTaskRemoved — trying to stay alive")
-        // Keep START_STICKY alive: re-start if locked set non-empty
+        Log.i(TAG, "onTaskRemoved — swipe from recents — scheduling restart")
         try {
             val locked = NativeBridge.lockedPackages(this)
             if (locked.isNotEmpty()) {
-                val restart = Intent(this, MonitorService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(restart)
-                } else {
-                    startService(restart)
-                }
+                // Stop current instance then alarm will revive; also try immediate start
+                // with overlay bridge if allowed (MIUI sometimes allows immediate).
+                try { start(this) } catch (_: Exception) {}
+                scheduleRestart(this)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "onTaskRemoved schedule failed", e)
+        }
+    }
+
+    private fun scheduleRestart(context: Context) {
+        try {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            val intent = Intent(context, MonitorService::class.java)
+            val pi = android.app.PendingIntent.getForegroundService(
+                context, 9001, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val triggerAt = System.currentTimeMillis() + 1500L
+            try {
+                am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                Log.i(TAG, "AlarmManager restart scheduled at $triggerAt")
+            } catch (e: Exception) {
+                am.set(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                Log.i(TAG, "AlarmManager fallback set at $triggerAt", e)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "scheduleRestart failed", e)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -225,8 +350,8 @@ class MonitorService : Service() {
         const val CHANNEL_ID = "learnlock_monitor"
         const val NOTIFICATION_ID = 1001
         const val ACTION_STOP = "com.learnlock.STOP"
-        private const val POLL_INTERVAL_MS = 900L
-        private const val DUPLICATE_LAUNCH_GUARD_MS = 1000L
+        private const val POLL_INTERVAL_MS = 450L
+        private const val DUPLICATE_LAUNCH_GUARD_MS = 1200L
 
         @Volatile
         var isRunning = false
@@ -246,38 +371,45 @@ class MonitorService : Service() {
         // start the service, remove the bridge once startForeground() ran.
         @Volatile
         private var bridgeView: android.view.View? = null
+        private val bridgeLock = Any()
 
         private fun startWithOverlayBridge(context: Context) {
             try {
-                if (bridgeView == null && Settings.canDrawOverlays(context)) {
-                    val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                    val view = android.view.View(context)
-                    val params = WindowManager.LayoutParams(
-                        1,
-                        1,
-                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                        android.graphics.PixelFormat.TRANSLUCENT,
-                    )
-                    wm.addView(view, params)
-                    bridgeView = view
+                synchronized(bridgeLock) {
+                    if (bridgeView == null && Settings.canDrawOverlays(context)) {
+                        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                        val view = android.view.View(context)
+                        // 2x2 + NOT_TOUCH_MODAL considered visible on Android 15; 1x1 may be clipped on foldables
+                        val params = WindowManager.LayoutParams(
+                            2,
+                            2,
+                            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                            android.graphics.PixelFormat.TRANSLUCENT,
+                        )
+                        wm.addView(view, params)
+                        bridgeView = view
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "overlay bridge failed", e)
             }
             startInternal(context)
-            Handler(Looper.getMainLooper()).postDelayed({ removeBridge() }, 2000L)
+            // Keep bridge for 4s — covers FGS start + LockActivity visible grace; synchronized removal
+            Handler(Looper.getMainLooper()).postDelayed({ removeBridge() }, 4000L)
         }
 
         fun removeBridge() {
-            val view = bridgeView ?: return
-            bridgeView = null
-            try {
-                val wm = view.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                wm.removeView(view)
-            } catch (_: Exception) {
+            synchronized(bridgeLock) {
+                val view = bridgeView ?: return
+                bridgeView = null
+                try {
+                    val wm = view.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                    wm.removeView(view)
+                } catch (_: Exception) {
+                }
             }
         }
 

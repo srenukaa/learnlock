@@ -20,12 +20,10 @@ class SettingsScreen extends ConsumerStatefulWidget {
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBindingObserver {
   bool? _usageAccess, _overlays, _battery, _monitoring;
-  bool _batteryUserConfirmed = false;
   int _unlockMinutes = 15;
   bool _debugMode = false;
   String _backendUrl = '';
   List<TopicSelection> _topics = [];
-  bool _difficultyReminder = true;
 
   bool _showAbout = false;
 
@@ -56,7 +54,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBin
     bool? debugMode;
     String? backendUrl;
     List<TopicSelection>? topics;
-    bool? difficultyReminder;
     try { usage = await native.hasUsageAccess(); } catch (_) { usage = _usageAccess; }
     try { overlays = await native.canDrawOverlays(); } catch (_) { overlays = _overlays; }
     try { battery = await native.isIgnoringBatteryOptimizations(); } catch (_) { battery = _battery; }
@@ -65,19 +62,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBin
     try { debugMode = await settings.debugMode(); } catch (_) { debugMode = _debugMode; }
     try { backendUrl = await settings.backendUrl(); } catch (_) { backendUrl = _backendUrl; }
     try { topics = await topicsRepo.loadTopics(); } catch (_) { topics = _topics; }
-    try { difficultyReminder = await settings.difficultyReminder(); } catch (_) { difficultyReminder = _difficultyReminder; }
-    if (battery == false && _batteryUserConfirmed) battery = true;
     if (!mounted) return;
     setState(() {
       _usageAccess = usage; _overlays = overlays; _battery = battery; _monitoring = monitoring;
       _unlockMinutes = ((unlockSeconds ?? 900) / 60).round();
       _debugMode = debugMode ?? false; _backendUrl = backendUrl ?? ''; _topics = topics ?? [];
-      _difficultyReminder = difficultyReminder ?? true;
     });
   }
 
   void _onBatteryEnable() {
-    _batteryUserConfirmed = true;
     ref.read(nativeProvider).requestIgnoreBatteryOptimizations();
     Future<void>.delayed(const Duration(milliseconds: 800), _load);
   }
@@ -147,7 +140,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBin
       if (themeMode == ThemeMode.light) themeStr = 'Light';
       if (themeMode == ThemeMode.dark) themeStr = 'Dark';
 
-      return ListView(padding: const EdgeInsets.fromLTRB(16, 24, 16, 18), children: [
+      return ListView(padding: const EdgeInsets.fromLTRB(16, 24, 16, 100), children: [
       // Header area
       Row(
         children: [
@@ -204,21 +197,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBin
             title: 'Language',
             trailing: Text('English', style: TextStyle(fontSize: 14, color: AppColors.mutedFor(isDark))),
           ),
-          Divider(height: 1, color: isDark ? AppColors.lineDark : AppColors.line),
-          ListTile(
-            leading: Icon(Icons.notifications_active_outlined, size: 20, color: isDark ? AppColors.inkDark : AppColors.ink),
-            title: Text('Difficulty Reminder', style: theme.textTheme.titleMedium?.copyWith(fontSize: 14)),
-            trailing: Switch(
-              value: _difficultyReminder,
-              activeThumbColor: AppColors.ink,
-              activeTrackColor: AppColors.accent,
-              onChanged: (v) async {
-                setState(() => _difficultyReminder = v);
-                await ref.read(settingsStoreProvider).setDifficultyReminder(v);
-              },
-            ),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
-          ),
+
         ]),
       ),
       const SizedBox(height: 24),
@@ -317,8 +296,44 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBin
             title: 'Foreground Service',
             granted: _monitoring,
             onEnable: () async {
+              final native = ref.read(nativeProvider);
+              // Android 13+ needs POST_NOTIFICATIONS for the FGS notification to be visible.
+              // Without it, importance=NONE and numPostedByApp stays 0 (Xiaomi block).
+              try {
+                final hasNotif = await native.hasNotificationPermission();
+                if (!hasNotif) {
+                  await native.requestNotificationPermission();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Allow notifications, then tap Enable again')),
+                  );
+                  // Give system dialog time, then open settings as fallback if still denied
+                  await Future<void>.delayed(const Duration(milliseconds: 800));
+                  final stillDenied = !(await native.hasNotificationPermission());
+                  if (stillDenied && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Opening notification settings…')),
+                    );
+                    await native.openNotificationSettings();
+                  }
+                  await _load();
+                  return;
+                }
+              } catch (_) {}
               final repo = ref.read(appsRepoProvider);
-              await ref.read(nativeProvider).startMonitoring(await repo.lockedPackages());
+              final pkgs = await repo.lockedPackages();
+              if (pkgs.isEmpty && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Pick at least one app to lock first')),
+                );
+                return;
+              }
+              await native.startMonitoring(pkgs);
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Monitor started for ${pkgs.length} app(s)')),
+              );
+              await Future<void>.delayed(const Duration(milliseconds: 600));
               await _load();
             },
             grantedText: 'Running',
@@ -343,9 +358,64 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBin
           if (_showAbout)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Text(
-                '**LearnLock** is an Android productivity application designed to replace mindless screen time with micro-learning habits by locking distracting apps behind short multiple-choice quizzes (MCQs).\n\n* **Foreground App Detection**: A persistent native Android foreground service monitors device usage in real time...',
-                style: TextStyle(fontSize: 13, height: 1.5, color: AppColors.inkFor(isDark)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'LearnLock replaces mindless scrolling with micro-learning. Pick distracting apps, set a focus timer, and answer a short MCQ to unlock — build habits, not streaks.',
+                    style: TextStyle(fontSize: 13, height: 1.6, color: AppColors.inkFor(isDark), fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 14),
+                  _HowRow(
+                    icon: Icons.visibility_rounded,
+                    title: '1. Detects the foreground app',
+                    subtitle: 'A persistent foreground service (specialUse) checks the active app ~every 900 ms via UsageStatsManager. Only your selected locked apps trigger the gate.',
+                    isDark: isDark,
+                  ),
+                  const SizedBox(height: 12),
+                  _HowRow(
+                    icon: Icons.quiz_rounded,
+                    title: '2. Quiz gate from local desk',
+                    subtitle: 'The lock shows a random unused question from your topics — read from SQLite, never from the network on the lock screen. Cached papers work fully offline.',
+                    isDark: isDark,
+                  ),
+                  const SizedBox(height: 12),
+                  _HowRow(
+                    icon: Icons.timer_rounded,
+                    title: '3. Timed unlock',
+                    subtitle: 'Correct answer → timed unlock (your Focus Time, default 15 min; debug 2 min). Wrong → one retry; two fails → 5 min emergency pass or quit to home. Every event is logged locally.',
+                    isDark: isDark,
+                  ),
+                  const SizedBox(height: 12),
+                  _HowRow(
+                    icon: Icons.auto_graph_rounded,
+                    title: '4. Learns quietly',
+                    subtitle: 'Stats stay on-device (accuracy, topic performance, emergency count). When papers run low (<15), the app refills silently in the background and re-checks on every resume.',
+                    isDark: isDark,
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.accent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.accent.withValues(alpha: 0.3)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.lock_rounded, size: 14, color: AppColors.ink),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Privacy: no cloud DB, no auth in MVP. AI keys live only on the backend; analytics never leaves your device.',
+                            style: TextStyle(fontSize: 11.5, height: 1.5, fontWeight: FontWeight.w700, color: AppColors.inkFor(isDark)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
         ]),
@@ -502,6 +572,42 @@ class _PermRow extends StatelessWidget {
               ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       ),
+    );
+  }
+}
+
+class _HowRow extends StatelessWidget {
+  const _HowRow({required this.icon, required this.title, required this.subtitle, required this.isDark});
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool isDark;
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: AppColors.accent.withValues(alpha: 0.18),
+            shape: BoxShape.circle,
+            border: Border.all(color: AppColors.accent.withValues(alpha: 0.3)),
+          ),
+          child: Icon(icon, size: 14, color: AppColors.ink),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.inkFor(isDark))),
+              const SizedBox(height: 3),
+              Text(subtitle, style: TextStyle(fontSize: 12, height: 1.5, color: AppColors.mutedFor(isDark))),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

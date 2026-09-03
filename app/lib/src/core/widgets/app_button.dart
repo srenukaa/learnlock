@@ -88,15 +88,20 @@ class _AppButtonState extends State<AppButton> with SingleTickerProviderStateMix
       children: [
         if (widget.loading) ...[
           SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: fg)),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
         ] else if (widget.icon != null) ...[
           Icon(widget.icon, size: 18, color: fg),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
         ],
-        Text(widget.label, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, letterSpacing: 0.2, color: fg)),
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(widget.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, letterSpacing: 0.2, color: fg)),
+          ),
+        ),
         if (widget.trailingArrow) ...[
-          const SizedBox(width: 8),
-          Icon(Icons.arrow_forward_rounded, size: 18, color: fg),
+          const SizedBox(width: 6),
+          Icon(Icons.arrow_forward_rounded, size: 16, color: fg),
         ],
       ],
     );
@@ -125,7 +130,7 @@ class _AppButtonState extends State<AppButton> with SingleTickerProviderStateMix
               borderRadius: BorderRadius.circular(999),
               splashColor: fg.withValues(alpha: 0.08),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                 child: Center(child: content),
               ),
             ),

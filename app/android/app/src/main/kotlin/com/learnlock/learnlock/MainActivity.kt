@@ -7,7 +7,28 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        NativeBridge.setActivity(this)
         NativeBridge.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1001) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            android.util.Log.i("MainActivity", "POST_NOTIFICATIONS request result granted=$granted")
+            if (granted) {
+                try {
+                    // Now we can safely start the monitor — notification will be visible
+                    val locked = NativeBridge.lockedPackages(applicationContext)
+                    if (locked.isNotEmpty()) MonitorService.start(applicationContext)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        NativeBridge.setActivity(null)
+        super.onDestroy()
     }
 
     override fun onResume() {

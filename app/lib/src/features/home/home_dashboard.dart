@@ -9,6 +9,7 @@ import '../../core/di/providers.dart';
 import '../../core/native/native_bridge.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_button.dart';
+import '../../core/widgets/app_icon.dart';
 import '../../core/widgets/glass_container.dart';
 import '../../core/widgets/section_header.dart';
 import '../../core/widgets/select_chip.dart';
@@ -23,7 +24,7 @@ class HomeDashboard extends ConsumerStatefulWidget {
 }
 
 class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindingObserver {
-  late Future<(AnswerStats, int, List<TopicStat>, bool, bool, List<TopicSelection>, int, Set<String>)> _future;
+  late Future<(AnswerStats, int, List<TopicStat>, bool, bool, bool, bool, bool, List<TopicSelection>, int, Set<String>)> _future;
   Timer? _pollTimer;
 
   @override
@@ -33,15 +34,12 @@ class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindi
     _loadData();
     Future.microtask(() => ref.read(questionsServiceProvider).refillIfNeeded());
     Future.microtask(_ensureMonitoring);
-    // Poll DB every 4s while visible so answers logged from LockActivity
-    // (separate Flutter engine) appear without requiring manual pull-to-refresh.
+    // Poll DB + permissions every 4s while mounted — ensures revocation is detected
+    // even when Home tab is not top (IndexedStack keeps it alive) and answers
+    // from LockActivity (separate engine) appear without manual refresh.
     _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       if (!mounted) return;
-      // Only reload if the route is current and app is resumed, to avoid
-      // hammering DB when in background.
-      if (ModalRoute.of(context)?.isCurrent ?? true) {
-        setState(_loadData);
-      }
+      setState(_loadData);
     });
   }
 
@@ -80,7 +78,7 @@ class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindi
     super.dispose();
   }
 
-  Future<(AnswerStats, int, List<TopicStat>, bool, bool, List<TopicSelection>, int, Set<String>)> _load(
+  Future<(AnswerStats, int, List<TopicStat>, bool, bool, bool, bool, bool, List<TopicSelection>, int, Set<String>)> _load(
     AnalyticsRepository analytics,
     NativeActions native,
     QuestionsRepository questions,
@@ -90,6 +88,9 @@ class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindi
     final rawStats = await analytics.topicStats();
     final usageAccess = await native.hasUsageAccess();
     final overlays = await native.canDrawOverlays();
+    final battery = await native.isIgnoringBatteryOptimizations();
+    final notif = await native.hasNotificationPermission();
+    final monitoring = await native.isMonitoringActive();
     final topics = await questions.loadTopics();
     final todayUsage = await native.getLockedUsageTodayMinutes();
     final locked = await ref.read(appsRepoProvider).lockedPackages();
@@ -98,7 +99,7 @@ class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindi
     // even when 0 answers yet, and filters out legacy topics no longer selected.
     final topicStats = _mergeStatsWithSelection(rawStats, topics);
 
-    return (totals, emergencies, topicStats, usageAccess, overlays, topics, todayUsage, locked);
+    return (totals, emergencies, topicStats, usageAccess, overlays, battery, notif, monitoring, topics, todayUsage, locked);
   }
 
   List<TopicStat> _mergeStatsWithSelection(List<TopicStat> raw, List<TopicSelection> selected) {
@@ -139,13 +140,13 @@ class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindi
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    return FutureBuilder<(AnswerStats, int, List<TopicStat>, bool, bool, List<TopicSelection>, int, Set<String>)>(
+    return FutureBuilder<(AnswerStats, int, List<TopicStat>, bool, bool, bool, bool, bool, List<TopicSelection>, int, Set<String>)>(
       future: _future,
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
-        final (totals, emergencies, topicStats, usageAccess, overlays, topics, todayUsage, locked) = snapshot.data!;
+        final (totals, emergencies, topicStats, usageAccess, overlays, battery, notif, monitoring, topics, todayUsage, locked) = snapshot.data!;
         final accuracy = totals.answered == 0 ? 0 : (totals.accuracy * 100).round();
         final accuracyDouble = totals.answered == 0 ? 0.0 : totals.accuracy;
 
@@ -156,7 +157,7 @@ class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindi
             await ref.read(questionsServiceProvider).refillIfNeeded();
           },
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
             children: [
               // 1. Focus Score Card
               GlassContainer(
@@ -289,39 +290,42 @@ class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindi
                 ],
               ),
               const SizedBox(height: 12),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final t in topics)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Column(
-                          children: [
-                            SelectChip(
-                              label: t.name,
-                              selected: true,
-                              onTap: () {},
-                            ),
-                            const SizedBox(height: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: (isDark ? AppColors.paperDark : AppColors.paper),
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(color: AppColors.line),
+              GestureDetector(
+                onTap: () => context.push('/settings/topics'),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final t in topics)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Column(
+                            children: [
+                              SelectChip(
+                                label: t.name,
+                                selected: true,
+                                onTap: () => context.push('/settings/topics'),
                               ),
-                              child: Text(
-                                t.difficulty,
-                                style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: AppColors.muted),
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: (isDark ? AppColors.paperDark : AppColors.paper),
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: AppColors.line),
+                                ),
+                                child: Text(
+                                  t.difficulty,
+                                  style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: AppColors.muted),
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    if (topics.isEmpty)
-                      Text('No topics selected', style: TextStyle(fontSize: 12, color: AppColors.muted)),
-                  ],
+                      if (topics.isEmpty)
+                        Text('No topics selected', style: TextStyle(fontSize: 12, color: AppColors.muted)),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 24),
@@ -369,18 +373,11 @@ class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindi
                         Builder(builder: (context) {
                           final label = pkg.split('.').last;
                           final display = label.isNotEmpty ? '${label[0].toUpperCase()}${label.substring(1)}' : pkg;
-                          final letter = display.isNotEmpty ? display.characters.first.toUpperCase() : '?';
                           return Padding(
                             padding: const EdgeInsets.symmetric(vertical: 4),
                             child: Row(
                               children: [
-                                Container(
-                                  width: 36,
-                                  height: 36,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(color: AppColors.ink, borderRadius: BorderRadius.circular(8)),
-                                  child: Text(letter, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Colors.white)),
-                                ),
+                                AppIcon(packageName: pkg, label: display, size: 36),
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Column(
@@ -414,35 +411,50 @@ class _HomeDashboardState extends ConsumerState<HomeDashboard> with WidgetsBindi
               ),
               const SizedBox(height: 24),
 
-              // Permission warning
-              if (!usageAccess || !overlays)
+              // Permission warning — now checks all critical perms regularly (revoke detection per plan)
+              if (!usageAccess || !overlays || !battery || !notif || !monitoring)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: GlassContainer(
-                    borderRadius: 16,
-                    padding: const EdgeInsets.all(14),
-                    borderColor: AppColors.danger.withValues(alpha: 0.35),
-                    color: AppColors.dangerSoft,
-                    showShadow: false,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                            padding: const EdgeInsets.all(6),
-                            decoration: BoxDecoration(color: AppColors.danger, shape: BoxShape.circle, border: Border.all(color: AppColors.ink, width: 1)),
-                            child: const Icon(Icons.warning_amber_rounded, size: 14, color: Colors.white)),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('Guard may be idle', style: theme.textTheme.titleMedium?.copyWith(fontSize: 13, color: AppColors.danger)),
-                              const SizedBox(height: 2),
-                              Text('Required permissions are off — re-enable in Settings.', style: theme.textTheme.bodySmall?.copyWith(color: AppColors.inkSoft)),
-                            ],
+                  child: GestureDetector(
+                    onTap: () => ref.read(navIndexProvider.notifier).state = 2,
+                    child: GlassContainer(
+                      borderRadius: 16,
+                      padding: const EdgeInsets.all(14),
+                      borderColor: AppColors.danger.withValues(alpha: 0.35),
+                      color: AppColors.dangerSoft,
+                      showShadow: false,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(color: AppColors.danger, shape: BoxShape.circle, border: Border.all(color: AppColors.ink, width: 1)),
+                              child: const Icon(Icons.warning_amber_rounded, size: 14, color: Colors.white)),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Guard may be idle', style: theme.textTheme.titleMedium?.copyWith(fontSize: 13, color: AppColors.danger)),
+                                const SizedBox(height: 2),
+                                Text(
+                                  () {
+                                    final missing = <String>[];
+                                    if (!usageAccess) missing.add('Usage Access');
+                                    if (!overlays) missing.add('Display Over Apps');
+                                    if (!battery) missing.add('Battery Exemption');
+                                    if (!notif) missing.add('Notifications');
+                                    if (!monitoring) missing.add('Monitor');
+                                    return '${missing.join(' • ')} off — tap to fix in Settings.';
+                                  }(),
+                                  style: theme.textTheme.bodySmall?.copyWith(color: AppColors.inkSoft),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                          const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.danger),
+                        ],
+                      ),
                     ),
                   ),
                 ),

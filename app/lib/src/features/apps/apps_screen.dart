@@ -6,6 +6,7 @@ import '../../core/di/providers.dart';
 import '../../core/native/native_bridge.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_button.dart';
+import '../../core/widgets/app_icon.dart';
 import '../../core/widgets/glass_container.dart';
 
 
@@ -282,19 +283,7 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
                       showShadow: false,
                       child: Row(
                         children: [
-                          Container(
-                            width: 42,
-                            height: 42,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: AppColors.ink,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              _labelFor(pkg).isNotEmpty ? _labelFor(pkg).characters.first.toUpperCase() : '?',
-                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: Colors.white),
-                            ),
-                          ),
+                          AppIcon(packageName: pkg, label: _labelFor(pkg), size: 42),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
@@ -341,12 +330,16 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
           ],
         ),
       ),
-      Padding(
-        padding: const EdgeInsets.all(16),
-        child: AppButton(
-          label: _showLocked ? '+ Add / Remove Apps' : 'Done',
-          type: AppButtonType.primary,
-          onPressed: () => setState(() => _showLocked = !_showLocked),
+      SafeArea(
+        top: false,
+        child: Padding(
+          // keep above floating AppBottomNav (glass 28 radius + 8 gap)
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          child: AppButton(
+            label: _showLocked ? '+ Add / Remove Apps' : 'Done',
+            type: AppButtonType.primary,
+            onPressed: () => setState(() => _showLocked = !_showLocked),
+          ),
         ),
       ),
     ]);
@@ -388,13 +381,7 @@ class _AppTile extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             child: Row(children: [
-              Container(
-                width: 42,
-                height: 42,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(color: locked ? AppColors.ink : (isDark ? AppColors.paperMutedDark : AppColors.paperMuted), borderRadius: BorderRadius.circular(12), border: Border.all(color: locked ? AppColors.ink : (isDark ? AppColors.lineDark : AppColors.lineStrong), width: 1.3)),
-                child: Text(name.isNotEmpty ? name.characters.first.toUpperCase() : '?', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: locked ? Colors.white : (isDark ? AppColors.inkDark : AppColors.ink))),
-              ),
+              AppIcon(packageName: pkg, label: name, size: 42),
               const SizedBox(width: 12),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleMedium?.copyWith(fontSize: 13.5)),
@@ -417,3 +404,5 @@ class _AppTile extends StatelessWidget {
     );
   }
 }
+
+

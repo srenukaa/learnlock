@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../theme/app_colors.dart';
+import 'glass_container.dart';
 
 class AppNavItem {
   const AppNavItem({required this.icon, required this.activeIcon, required this.label});
@@ -22,22 +23,22 @@ class AppBottomNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final surface = isDark ? AppColors.paperDark : AppColors.paper;
-
+    // Curved floating liquid-glass — no solid bg, just frosted translucency + blur
+    // Yellow strip below was scaffold canvas showing through the 16px gap;
+    // extendBody:true lets ListView scroll behind glass, gap reduced to 8px
     return SafeArea(
       top: false,
+      bottom: true,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-        child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: GlassContainer(
+          borderRadius: 28,
+          blur: 18,
+          showShadow: true,
+          // translucent fill — liquid glass without opaque bg
+          color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.white.withValues(alpha: 0.52),
+          borderColor: isDark ? Colors.white.withValues(alpha: 0.10) : Colors.white.withValues(alpha: 0.65),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          decoration: BoxDecoration(
-            color: surface,
-            borderRadius: BorderRadius.circular(28),
-            border: Border.all(color: Colors.black.withValues(alpha: 0.06), width: 1),
-            boxShadow: [
-              BoxShadow(color: Colors.black.withValues(alpha: isDark ? 0.20 : 0.08), blurRadius: 24, offset: const Offset(0, 8)),
-            ],
-          ),
           child: Row(
             children: [
               for (var i = 0; i < items.length; i++)
