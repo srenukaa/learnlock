@@ -29,6 +29,7 @@ class _QuizOverlayScreenState extends ConsumerState<QuizOverlayScreen> with Sing
   bool? _isCorrect;
   bool _isLoading = true;
   bool _isUnlocking = false;
+  Timer? _unlockTimer;
   late final AnimationController _stamp = AnimationController(vsync: this, duration: const Duration(milliseconds: 380));
 
   @override
@@ -38,7 +39,7 @@ class _QuizOverlayScreenState extends ConsumerState<QuizOverlayScreen> with Sing
   }
 
   @override
-  void dispose() { _stamp.dispose(); super.dispose(); }
+  void dispose() { _unlockTimer?.cancel(); _stamp.dispose(); super.dispose(); }
 
   Future<void> _loadQuestion() async {
     setState(() { _isLoading = true; _selectedIndex = null; _isCorrect = null; });
@@ -54,7 +55,9 @@ class _QuizOverlayScreenState extends ConsumerState<QuizOverlayScreen> with Sing
         final r2 = await repo.fetchNextQuestion(_seenIds);
         if (!mounted) return;
         if (r2 != null) {
-          if (r2.id != null) { _seenIds.add(r2.id!); unawaited(repo.markSeen(r2.id!)); }
+          // Keep in-memory for no-repeat in this session, but don't persist yet.
+          // Only markUsed on correct answer so quit/close keeps it unanswered.
+          if (r2.id != null) _seenIds.add(r2.id!);
           setState(() { _question = r2; _isLoading = false; });
           ref.read(questionsServiceProvider).triggerBackgroundFetchIfNeeded(Set<int>.from(_seenIds));
           return;
@@ -63,7 +66,8 @@ class _QuizOverlayScreenState extends ConsumerState<QuizOverlayScreen> with Sing
       setState(() { _question = null; _isLoading = false; });
       return;
     }
-    if (q.id != null) { _seenIds.add(q.id!); unawaited(repo.markSeen(q.id!)); }
+    // Defer DB mark until correct answer — quit/close should re-ask.
+    if (q.id != null) _seenIds.add(q.id!);
     setState(() { _question = q; _isLoading = false; });
     ref.read(questionsServiceProvider).triggerBackgroundFetchIfNeeded(Set<int>.from(_seenIds));
   }
@@ -106,12 +110,21 @@ class _QuizOverlayScreenState extends ConsumerState<QuizOverlayScreen> with Sing
     if (correct) {
       HapticFeedback.mediumImpact();
       if (_question!.id != null) await ref.read(questionsRepoProvider).markUsed(_question!.id!);
-      await Future<void>.delayed(const Duration(milliseconds: 1600));
-      if (!mounted) return;
-      await _unlockApp();
+      // 8s auto-unlock; tap anywhere cancels timer and unlocks immediately
+      _unlockTimer?.cancel();
+      _unlockTimer = Timer(const Duration(seconds: 8), () {
+        if (mounted && !_isUnlocking) _unlockApp();
+      });
     } else {
       HapticFeedback.heavyImpact();
     }
+  }
+
+  void _tapToUnlock() {
+    if (_isCorrect != true || _isUnlocking) return;
+    HapticFeedback.lightImpact();
+    _unlockTimer?.cancel();
+    _unlockApp();
   }
 
   Future<void> _unlockApp() async {
@@ -136,6 +149,26 @@ class _QuizOverlayScreenState extends ConsumerState<QuizOverlayScreen> with Sing
     }
   }
 
+  Future<void> _closeToHome() async {
+    HapticFeedback.selectionClick();
+    _unlockTimer?.cancel();
+    // Keep question unanswered — remove from session seen so it will be re-asked.
+    // Do NOT call markSeen/markUsed or persist as answered.
+    if (_question?.id != null) {
+      _seenIds.remove(_question!.id!);
+    }
+    // Optionally log quit for analytics but without counting as answered incorrectly?
+    // Skipped to keep stats clean — quit is not an attempt.
+    try { await _channel.invokeMethod('goHome'); } catch (_) {}
+    try { await _channel.invokeMethod('dismissOverlay'); } catch (_) {}
+    // Ensure monitor keeps running after close
+    try {
+      final locked = await ref.read(appsRepoProvider).lockedPackages();
+      if (locked.isNotEmpty) await ref.read(nativeProvider).startMonitoring(locked);
+    } catch (_) {}
+    await SystemNavigator.pop();
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -144,14 +177,36 @@ class _QuizOverlayScreenState extends ConsumerState<QuizOverlayScreen> with Sing
       onPopInvokedWithResult: (didPop, _) { if (didPop) return; },
       child: Scaffold(
         backgroundColor: isDark ? AppColors.canvasDark : AppColors.canvas,
-        body: SafeArea(child: _isLoading ? const Center(child: CircularProgressIndicator()) : _question == null ? _EmptyState(onRetry: _onRetryEmpty, onExit: _unlockApp) : _QuizBody(question: _question!, selectedIndex: _selectedIndex, isCorrect: _isCorrect, isUnlocking: _isUnlocking, stamp: _stamp, onSelect: _onOptionSelected, onNext: _loadQuestion, onExit: _unlockApp, targetPackage: widget.targetPackage)),
+        body: SafeArea(
+          child: _isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : _question == null
+                  ? _EmptyState(onRetry: _onRetryEmpty, onExit: _unlockApp)
+                  : GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: _isCorrect == true ? _tapToUnlock : null,
+                      child: _QuizBody(
+                        question: _question!,
+                        selectedIndex: _selectedIndex,
+                        isCorrect: _isCorrect,
+                        isUnlocking: _isUnlocking,
+                        stamp: _stamp,
+                        onSelect: _onOptionSelected,
+                        onNext: _loadQuestion,
+                        onExit: _unlockApp,
+                        onClose: _closeToHome,
+                        onTapUnlock: _tapToUnlock,
+                        targetPackage: widget.targetPackage,
+                      ),
+                    ),
+        ),
       ),
     );
   }
 }
 
 class _QuizBody extends StatelessWidget {
-  const _QuizBody({required this.question, required this.selectedIndex, required this.isCorrect, required this.isUnlocking, required this.stamp, required this.onSelect, required this.onNext, required this.onExit, required this.targetPackage});
+  const _QuizBody({required this.question, required this.selectedIndex, required this.isCorrect, required this.isUnlocking, required this.stamp, required this.onSelect, required this.onNext, required this.onExit, required this.onClose, required this.onTapUnlock, required this.targetPackage});
   final QuizQuestion question;
   final int? selectedIndex;
   final bool? isCorrect;
@@ -160,6 +215,8 @@ class _QuizBody extends StatelessWidget {
   final ValueChanged<int> onSelect;
   final VoidCallback onNext;
   final VoidCallback onExit;
+  final VoidCallback onClose;
+  final VoidCallback onTapUnlock;
   final String targetPackage;
   @override
   Widget build(BuildContext context) {
@@ -168,7 +225,7 @@ class _QuizBody extends StatelessWidget {
     final answered = isCorrect != null;
     final correct = isCorrect == true;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      // Ink header strip
+      // Ink header strip — close moved to bottom, only Pass stays here
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
         child: Container(
@@ -248,14 +305,52 @@ class _QuizBody extends StatelessWidget {
               if (correct)
                 isUnlocking
                     ? const Center(child: Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator()))
-                    : Row(children: [Icon(Icons.auto_awesome_rounded, size: 14, color: isDark ? AppColors.mutedDark : AppColors.muted), const SizedBox(width: 6), Text('Ink drying — unlocking…', style: theme.textTheme.bodySmall)])
-              else
-                AppButton(label: 'Next paper  →', icon: Icons.refresh_rounded, onPressed: onNext),
+                    : InkWell(
+                        onTap: onTapUnlock,
+                        borderRadius: BorderRadius.circular(12),
+                        child: GlassContainer(
+                          borderRadius: 12,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          color: AppColors.successSoft,
+                          borderColor: AppColors.success.withValues(alpha: 0.3),
+                          showShadow: false,
+                          child: Row(children: [
+                            Icon(Icons.touch_app_rounded, size: 16, color: AppColors.success),
+                            const SizedBox(width: 8),
+                            Expanded(child: Text('Tap anywhere to open app — auto in 8s', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.success))),
+                            const Icon(Icons.arrow_forward_rounded, size: 14, color: AppColors.success),
+                          ]),
+                        ),
+                      ),
             ],
           ]),
         ),
       ),
-      const SizedBox(height: 12),
+      // Bottom bar — close lives here, not header
+      if (!answered && !isUnlocking)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: SizedBox(
+            width: double.infinity,
+            child: AppButton(
+              label: 'Close',
+              icon: Icons.close_rounded,
+              type: AppButtonType.secondary,
+              onPressed: onClose,
+            ),
+          ),
+        )
+      else if (answered && !correct && !isUnlocking)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Row(children: [
+            Expanded(child: AppButton(label: 'Close', icon: Icons.close_rounded, type: AppButtonType.secondary, onPressed: onClose)),
+            const SizedBox(width: 12),
+            Expanded(child: AppButton(label: 'Next paper →', icon: Icons.refresh_rounded, onPressed: onNext)),
+          ]),
+        )
+      else
+        const SizedBox(height: 12),
     ]);
   }
 

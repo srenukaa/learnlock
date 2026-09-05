@@ -5,19 +5,38 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
+import android.util.LruCache
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 
 object NativeBridge {
     const val CHANNEL = "com.learnlock/native"
     private const val PREFS = "learnlock_enforcement"
     private const val KEY_LOCKED = "locked_packages"
+    private var activityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
+
+    // On-demand icon cache — avoids re-encoding same drawable.
+    // ~96px PNG ~ 4-8KB each; 200 apps ~ 1.5MB, safe for memory.
+    private val iconCache = object : LruCache<String, String>(100) {
+        override fun sizeOf(key: String, value: String): Int = value.length / 1024 + 1
+    }
+
+    fun setActivity(activity: android.app.Activity?) {
+        activityRef = if (activity != null) java.lang.ref.WeakReference(activity) else null
+    }
 
     fun register(messenger: BinaryMessenger, context: Context) {
         MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -41,25 +60,44 @@ object NativeBridge {
 
     fun grantUnlock(context: Context, packageName: String, durationMs: Long) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val until = System.currentTimeMillis() + durationMs
-        Log.i("NativeBridge", "grantUnlock $packageName durationMs=$durationMs until=$until (${durationMs/1000}s)")
-        prefs.edit().putLong("unlock_$packageName", until).apply()
-        // Also force SharedPreferences to flush synchronously on this thread for immediate read
-        try { prefs.edit().putLong("unlock_$packageName", until).commit() } catch (_: Exception) {}
+        // Use elapsedRealtime for monotonic unlock — immune to wall-clock tamper
+        val until = android.os.SystemClock.elapsedRealtime() + durationMs
+        Log.i("NativeBridge", "grantUnlock $packageName durationMs=$durationMs untilElapsed=$until (${durationMs/1000}s)")
+        prefs.edit().putLong("unlock_elapsed_$packageName", until).apply()
+        // Migrate old wall-clock key to avoid stale forever-lock after update
+        prefs.edit().remove("unlock_$packageName").apply()
+        // Prune stale unlocks >7 days old (leaked keys)
+        try {
+            val all = prefs.all
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            for ((k, v) in all) {
+                if (k.startsWith("unlock_elapsed_") && v is Long && v < nowElapsed - 7*24*60*60*1000L) {
+                    prefs.edit().remove(k).apply()
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     fun unlockUntil(context: Context, packageName: String): Long {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getLong("unlock_$packageName", 0L)
+        val elapsed = prefs.getLong("unlock_elapsed_$packageName", 0L)
+        if (elapsed != 0L) return elapsed
+        // Legacy fallback: wall-clock key from old version — treat as already expired to force re-unlock
+        val legacy = prefs.getLong("unlock_$packageName", 0L)
+        if (legacy != 0L) {
+            // legacy wall-clock — consider expired, clean up
+            prefs.edit().remove("unlock_$packageName").apply()
+        }
+        return 0L
     }
 
     fun isUnlocked(context: Context, packageName: String): Boolean {
         val until = unlockUntil(context, packageName)
-        val now = System.currentTimeMillis()
+        if (until == 0L) return false
+        val now = android.os.SystemClock.elapsedRealtime()
         val unlocked = until > now
-        if (until != 0L) {
-            Log.d("NativeBridge", "isUnlocked $packageName until=$until now=$now unlocked=$unlocked remaining=${(until-now)/1000}s")
-        }
+        // v-level to avoid log spam every 900ms
+        Log.v("NativeBridge", "isUnlocked $packageName until=$until now=$now unlocked=$unlocked remaining=${(until-now)/1000}s")
         return unlocked
     }
 
@@ -118,6 +156,126 @@ object NativeBridge {
                 .setData(Uri.parse("package:${context.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
+    }
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val enabled = nm.areNotificationsEnabled()
+        if (!enabled) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return enabled
+        val granted = context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) return false
+        // Also check channel importance != NONE (Xiaomi BLOCKED)
+        try {
+            val ch = nm.getNotificationChannel(MonitorService.CHANNEL_ID)
+            if (ch != null && ch.importance == android.app.NotificationManager.IMPORTANCE_NONE) return false
+        } catch (_: Exception) {}
+        return true
+    }
+
+    fun openNotificationSettings(context: Context) {
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (_: Exception) {
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun requestNotificationPermission(activity: android.app.Activity) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        try {
+            activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)
+        } catch (e: Exception) {
+            Log.w("NativeBridge", "requestNotificationPermission failed, opening settings", e)
+            openNotificationSettings(activity)
+        }
+    }
+
+    private fun drawableToBase64(drawable: Drawable, targetPx: Int = 96): String? {
+        return try {
+            val width = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else targetPx
+            val height = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else targetPx
+            // Clamp to targetPx to keep payload small — adaptives can be 108dp.
+            val w = width.coerceAtMost(targetPx * 2).coerceAtLeast(1)
+            val h = height.coerceAtMost(targetPx * 2).coerceAtLeast(1)
+            var bitmapIsOriginal = false
+            val bitmap = when (drawable) {
+                is BitmapDrawable -> {
+                    val b = drawable.bitmap
+                    if (b.width == w && b.height == h) {
+                        bitmapIsOriginal = true
+                        b
+                    } else Bitmap.createScaledBitmap(b, w, h, true)
+                }
+                is AdaptiveIconDrawable -> {
+                    val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val c = Canvas(b)
+                    drawable.setBounds(0, 0, w, h)
+                    drawable.draw(c)
+                    b
+                }
+                else -> {
+                    val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val c = Canvas(b)
+                    drawable.setBounds(0, 0, w, h)
+                    drawable.draw(c)
+                    b
+                }
+            }
+            // Ensure we have a correctly sized bitmap for encoding
+            val scaled = if (bitmap.width != targetPx || bitmap.height != targetPx) {
+                Bitmap.createScaledBitmap(bitmap, targetPx, targetPx, true)
+            } else bitmap
+            val out = ByteArrayOutputStream(targetPx * targetPx * 4)
+            scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+            val bytes = out.toByteArray()
+            // Recycle only bitmaps we created — never recycle original BitmapDrawable bitmap
+            if (scaled !== bitmap) {
+                if (!bitmapIsOriginal) bitmap.recycle()
+                scaled.recycle()
+            } else {
+                if (!bitmapIsOriginal) bitmap.recycle()
+            }
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            Log.w("NativeBridge", "drawableToBase64 failed", e)
+            null
+        }
+    }
+
+    fun getAppIcon(context: Context, packageName: String): String? {
+        if (packageName.isBlank()) return null
+        iconCache.get(packageName)?.let { return it }
+        return try {
+            val pm = context.packageManager
+            val drawable: Drawable = try {
+                pm.getApplicationIcon(packageName)
+            } catch (_: PackageManager.NameNotFoundException) {
+                return null
+            } catch (_: Exception) {
+                // Fallback via ApplicationInfo
+                val info = pm.getApplicationInfo(packageName, 0)
+                info.loadIcon(pm)
+            }
+            val base64 = drawableToBase64(drawable, 96) ?: return null
+            iconCache.put(packageName, base64)
+            Log.d("NativeBridge", "getAppIcon $packageName ${base64.length} chars (cached)")
+            base64
+        } catch (e: Exception) {
+            Log.w("NativeBridge", "getAppIcon failed for $packageName", e)
+            null
+        }
     }
 
     fun getInstalledApps(context: Context): List<Map<String, String>> {
@@ -201,6 +359,10 @@ object NativeBridge {
     fun handle(context: Context, call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getInstalledApps" -> result.success(getInstalledApps(context))
+            "getAppIcon" -> {
+                val pkg = call.argument<String>("packageName") ?: ""
+                result.success(getAppIcon(context, pkg))
+            }
             "hasUsageAccess" -> result.success(hasUsageAccess(context))
             "openUsageAccessSettings" -> {
                 openUsageAccessSettings(context)
@@ -214,6 +376,17 @@ object NativeBridge {
             "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations(context))
             "requestIgnoreBatteryOptimizations" -> {
                 requestIgnoreBatteryOptimizations(context)
+                result.success(null)
+            }
+            "hasNotificationPermission" -> result.success(hasNotificationPermission(context))
+            "requestNotificationPermission" -> {
+                val act = activityRef?.get()
+                if (act != null) requestNotificationPermission(act)
+                else openNotificationSettings(context)
+                result.success(null)
+            }
+            "openNotificationSettings" -> {
+                openNotificationSettings(context)
                 result.success(null)
             }
             "startMonitoring" -> {

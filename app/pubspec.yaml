@@ -19,7 +19,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 version: 1.0.0+1
 
 environment:
-  sdk: ^3.13.1
+  sdk: ">=3.12.0 <4.0.0"
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -62,7 +62,7 @@ flutter:
     - assets/fallback_questions.json
     - assets/images/learnlock_hero.png
     - assets/images/learnlock_hero.jpg
-    - assets/images/learnlock_allset.jpg
+    - assets/images/learnlock_allset.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:

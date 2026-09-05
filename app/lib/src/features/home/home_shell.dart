@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -14,13 +16,59 @@ class HomeShell extends ConsumerStatefulWidget {
   ConsumerState<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends ConsumerState<HomeShell> {
+class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserver {
+  Timer? _permTimer;
+  bool _lastHadCritical = true;
+  DateTime _lastSnack = DateTime.fromMillisecondsSinceEpoch(0);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // Periodic revocation check every 5s even when not on Home — shows SnackBar on any tab
+    _permTimer = Timer.periodic(const Duration(seconds: 5), (_) => _checkPerms());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkPerms());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkPerms();
+  }
+
+  Future<void> _checkPerms() async {
+    try {
+      final native = ref.read(nativeProvider);
+      final usage = await native.hasUsageAccess();
+      final overlay = await native.canDrawOverlays();
+      final hasCritical = usage && overlay;
+      if (!hasCritical && _lastHadCritical) {
+        // Throttle SnackBar to once per 10s
+        final now = DateTime.now();
+        if (now.difference(_lastSnack).inSeconds >= 10 && mounted) {
+          _lastSnack = now;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Permissions revoked — guard paused. Tap to fix in Settings.'), duration: Duration(seconds: 4)),
+          );
+        }
+      }
+      _lastHadCritical = hasCritical;
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _permTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final navIndex = ref.watch(navIndexProvider);
     
     return Scaffold(
+      extendBody: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: PreferredSize(
         preferredSize: const Size.fromHeight(60),
@@ -32,13 +80,20 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               children: [
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: const BoxDecoration(
-                        color: AppColors.accent,
-                        shape: BoxShape.circle,
+                    ClipOval(
+                      child: Image.asset(
+                        'assets/images/learnlock_hero.jpg',
+                        width: 36,
+                        height: 36,
+                        fit: BoxFit.cover,
+                        cacheWidth: 72,
+                        errorBuilder: (c, e, s) => Container(
+                          width: 36,
+                          height: 36,
+                          decoration: const BoxDecoration(color: AppColors.accent, shape: BoxShape.circle),
+                          child: const Icon(Icons.lock_rounded, size: 18, color: AppColors.ink),
+                        ),
                       ),
-                      child: const Icon(Icons.lock_rounded, size: 18, color: AppColors.ink),
                     ),
                     const SizedBox(width: 10),
                     Text(
