@@ -70,9 +70,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> with WidgetsBin
     });
   }
 
-  void _onBatteryEnable() {
-    ref.read(nativeProvider).requestIgnoreBatteryOptimizations();
-    Future<void>.delayed(const Duration(milliseconds: 800), _load);
+  Future<void> _onBatteryEnable() async {
+    try {
+      await ref.read(nativeProvider).requestIgnoreBatteryOptimizations();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open battery settings: $e')),
+      );
+      return;
+    }
+    // System settings opens on top; re-check after the user returns.
+    // (didChangeAppLifecycleState(resumed) also triggers _load.)
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted) _load();
+    });
   }
 
   Future<void> _editTimer() async {

@@ -151,11 +151,27 @@ object NativeBridge {
     }
 
     fun requestIgnoreBatteryOptimizations(context: Context) {
-        context.startActivity(
-            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                .setData(Uri.parse("package:${context.packageName}"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        // Direct request dialog first; some OEMs/emulators can't resolve it,
+        // so fall back to the generic battery-optimization settings screen.
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    .setData(Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            return
+        } catch (e: Exception) {
+            Log.w("NativeBridge", "Direct battery exemption request failed, opening settings list", e)
+        }
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (e: Exception) {
+            Log.e("NativeBridge", "Battery optimization settings unavailable", e)
+            throw e
+        }
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
