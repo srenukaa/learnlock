@@ -10,6 +10,7 @@ import '../../core/di/providers.dart';
 import '../../core/native/native_bridge.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_button.dart';
+import '../../core/widgets/app_icon.dart';
 import '../../core/widgets/glass_container.dart';
 import '../../core/widgets/select_chip.dart';
 import '../../core/widgets/segmented_progress.dart';
@@ -830,14 +831,14 @@ class _AppsPageState extends State<_AppsPage> {
                   Text('Selected (${widget.locked.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                   const SizedBox(height: 12),
                   for (final pkg in widget.locked)
-                    if (_matches(pkg)) _AppListTile(name: widget.installedApps[pkg] ?? pkg, locked: true, onToggle: () => widget.onToggle(pkg)),
+                    if (_matches(pkg)) _AppListTile(packageName: pkg, name: widget.installedApps[pkg] ?? pkg, locked: true, onToggle: () => widget.onToggle(pkg)),
                   const SizedBox(height: 24),
                 ],
                 const Text('All Apps', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                 const SizedBox(height: 12),
                 for (final e in widget.installedApps.entries)
                   if (!widget.locked.contains(e.key) && (_query.isEmpty || e.value.toLowerCase().contains(_query) || e.key.toLowerCase().contains(_query)))
-                    _AppListTile(name: e.value, locked: false, onToggle: () => widget.onToggle(e.key)),
+                    _AppListTile(packageName: e.key, name: e.value, locked: false, onToggle: () => widget.onToggle(e.key)),
               ],
             ),
           ),
@@ -852,7 +853,8 @@ class _AppsPageState extends State<_AppsPage> {
 }
 
 class _AppListTile extends StatelessWidget {
-  const _AppListTile({required this.name, required this.locked, required this.onToggle});
+  const _AppListTile({required this.packageName, required this.name, required this.locked, required this.onToggle});
+  final String packageName;
   final String name;
   final bool locked;
   final VoidCallback onToggle;
@@ -867,17 +869,7 @@ class _AppListTile extends StatelessWidget {
         showShadow: false,
         child: Row(
           children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: locked ? AppColors.accent : Colors.grey.withValues(alpha: 0.2),
-                shape: BoxShape.circle,
-              ),
-              child: Center(
-                child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?', style: TextStyle(fontWeight: FontWeight.bold, color: locked ? AppColors.ink : AppColors.muted)),
-              ),
-            ),
+            AppIcon(packageName: packageName, label: name, size: 40),
             const SizedBox(width: 16),
             Expanded(child: Text(name, style: const TextStyle(fontWeight: FontWeight.w600))),
             IconButton(
@@ -1163,9 +1155,21 @@ class _PermissionsPageState extends ConsumerState<_PermissionsPage> with Widgets
     widget.onReadyChanged((usage ?? false) && (overlays ?? false) && hasNotif);
   }
 
-  void _onBatteryEnable() {
-    ref.read(nativeProvider).requestIgnoreBatteryOptimizations();
-    Future<void>.delayed(const Duration(milliseconds: 800), _refresh);
+  Future<void> _onBatteryEnable() async {
+    try {
+      await ref.read(nativeProvider).requestIgnoreBatteryOptimizations();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open battery settings: $e')),
+      );
+      return;
+    }
+    // System settings opens on top; re-check after the user returns.
+    // (didChangeAppLifecycleState(resumed) also triggers _refresh.)
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted) _refresh();
+    });
   }
 
   @override
